@@ -1,0 +1,39 @@
+{
+  "type": "standard",
+  "key_size": 44,
+  "key_gap": 3,
+  "start_x": 20,
+  "start_y": 75,
+  "key_positions": {
+    "KEY_GRAVE":      [0,  0], "KEY_1":      [0,  1], "KEY_2":     [0,  2], "KEY_3":    [0,  3],
+    "KEY_4":          [0,  4], "KEY_5":      [0,  5], "KEY_6":     [0,  6], "KEY_7":    [0,  7],
+    "KEY_8":          [0,  8], "KEY_9":      [0,  9], "KEY_0":     [0, 10], "KEY_MINUS": [0, 11],
+    "KEY_EQUAL":      [0, 12], "KEY_BACKSPACE": [0, 13],
+
+    "KEY_TAB":        [1,  0], "KEY_Q":      [1,  1], "KEY_W":     [1,  2], "KEY_E":    [1,  3],
+    "KEY_R":          [1,  4], "KEY_T":      [1,  5], "KEY_Y":     [1,  6], "KEY_U":    [1,  7],
+    "KEY_I":          [1,  8], "KEY_O":      [1,  9], "KEY_P":     [1, 10], "KEY_LEFTBRACE": [1, 11],
+    "KEY_RIGHTBRACE": [1, 12], "KEY_BACKSLASH": [1, 13],
+
+    "KEY_CAPSLOCK":   [2,  0], "KEY_A":      [2,  1], "KEY_S":     [2,  2], "KEY_D":    [2,  3],
+    "KEY_F":          [2,  4], "KEY_G":      [2,  5], "KEY_H":     [2,  6], "KEY_J":    [2,  7],
+    "KEY_K":          [2,  8], "KEY_L":      [2,  9], "KEY_SEMICOLON": [2, 10], "KEY_APOSTROPHE": [2, 11],
+    "KEY_ENTER":      [2, 12],
+
+    "KEY_LEFTSHIFT":  [3,  0], "KEY_Z":      [3,  1], "KEY_X":     [3,  2], "KEY_C":    [3,  3],
+    "KEY_V":          [3,  4], "KEY_B":      [3,  5], "KEY_N":     [3,  6], "KEY_M":    [3,  7],
+    "KEY_COMMA":      [3,  8], "KEY_DOT":    [3,  9], "KEY_SLASH": [3, 10], "KEY_RIGHTSHIFT": [3, 11],
+
+    "KEY_LEFTCTRL":   [4,  0], "KEY_LEFTMETA": [4,  1], "KEY_LEFTALT": [4,  2],
+    "KEY_SPACE":      [4,  3], "KEY_RIGHTALT": [4,  4], "KEY_RIGHTCTRL": [4,  5]
+  },
+  "layers": {
+    "0": [
+      ["`", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "=", {"label": "Bksp", "wide": 2}],
+      ["Tab", "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "[", "]", "|"],
+      ["Caps", "A", "S", "D", "F", "G", "H", "J", "K", "L", ";", "'", "Ent"],
+      ["LSh", "Z", "X", "C", "V", "B", "N", "M", ",", ".", "/", "RSh"],
+      ["Ctrl", "Win", "Alt", {"label": "Space", "wide": 5}, "RAlt", "RCtrl"]
+    ]
+  }
+}

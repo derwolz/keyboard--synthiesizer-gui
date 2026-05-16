@@ -1,6 +1,8 @@
 import pygame
 import sys
 import os
+import json
+import configparser
 from threading import Thread, Lock
 import math
 import time
@@ -30,7 +32,7 @@ FPS = 60
 STEP = 15
 current_layer = 0
 # Setup display
-screen = pygame.display.set_mode((WIDTH, HEIGHT))
+screen = pygame.display.set_mode((WIDTH, HEIGHT), pygame.SCALED | pygame.RESIZABLE)
 pygame.display.set_caption("Keyboard Visualizer")
 clock = pygame.time.Clock()
 
@@ -56,6 +58,18 @@ right_knob_angle = 0
 # Keyboard selection - not needed for broadcast client, but kept for UI consistency
 connection_status = "Disconnected"
 status_color = (200, 50, 50)
+keyboard_type = 'sofle'
+connected_device_name = ''
+
+# Trackpad state (sofle2plus)
+_tp_abs_x = 0.0
+_tp_abs_y = 0.0
+_tp_active = False
+_tp_last_event = 0.0
+_tp_init = False
+_tp_x_min = _tp_x_max = _tp_y_min = _tp_y_max = 0.0
+_FINGER_TIMEOUT = 0.15  # seconds of no events = finger lifted
+_tp_cal_btn = None      # set each frame when sofle2plus is active
 
 # Ortholinear Split Keyboard Layout (Dvorak)
 KEY_SIZE = 50
@@ -70,400 +84,93 @@ LEFT_Y = MENU_HEIGHT + 20
 RIGHT_X = LEFT_X + (6 * (KEY_SIZE + KEY_GAP)) + SPLIT_GAP
 RIGHT_Y = LEFT_Y
 
-layer_maps = {
-    0: [
-        # LEFT HALF
-        # Row 1 - Number row left
-        [
-            ('Esc', LEFT_X + 0*(KEY_SIZE+KEY_GAP), LEFT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('1', LEFT_X + 1*(KEY_SIZE+KEY_GAP), LEFT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('2', LEFT_X + 2*(KEY_SIZE+KEY_GAP), LEFT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('3', LEFT_X + 3*(KEY_SIZE+KEY_GAP), LEFT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('4', LEFT_X + 4*(KEY_SIZE+KEY_GAP), LEFT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('5', LEFT_X + 5*(KEY_SIZE+KEY_GAP), LEFT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-        # Row 2 - Top letter row left
-        [
-            ('`', LEFT_X + 0*(KEY_SIZE+KEY_GAP), LEFT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ("'", LEFT_X + 1*(KEY_SIZE+KEY_GAP), LEFT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            (',', LEFT_X + 2*(KEY_SIZE+KEY_GAP), LEFT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('.', LEFT_X + 3*(KEY_SIZE+KEY_GAP), LEFT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('P', LEFT_X + 4*(KEY_SIZE+KEY_GAP), LEFT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('Y', LEFT_X + 5*(KEY_SIZE+KEY_GAP), LEFT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-        # Row 3 - Home row left
-        [
-            ('Tab', LEFT_X + 0*(KEY_SIZE+KEY_GAP), LEFT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('A', LEFT_X + 1*(KEY_SIZE+KEY_GAP), LEFT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('O', LEFT_X + 2*(KEY_SIZE+KEY_GAP), LEFT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('E', LEFT_X + 3*(KEY_SIZE+KEY_GAP), LEFT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('U', LEFT_X + 4*(KEY_SIZE+KEY_GAP), LEFT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('I', LEFT_X + 5*(KEY_SIZE+KEY_GAP), LEFT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-        # Row 4 - Bottom letter row left
-        [
-            ('Caps', LEFT_X + 0*(KEY_SIZE+KEY_GAP), LEFT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            (';', LEFT_X + 1*(KEY_SIZE+KEY_GAP), LEFT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('Q', LEFT_X + 2*(KEY_SIZE+KEY_GAP), LEFT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('J', LEFT_X + 3*(KEY_SIZE+KEY_GAP), LEFT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('K', LEFT_X + 4*(KEY_SIZE+KEY_GAP), LEFT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('X', LEFT_X + 5*(KEY_SIZE+KEY_GAP), LEFT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-        # Row 5 - Thumb cluster left
-        [
-            ('Win', LEFT_X + 1*(KEY_SIZE+KEY_GAP), LEFT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('Alt', LEFT_X + 2*(KEY_SIZE+KEY_GAP), LEFT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('Ctrl', LEFT_X + 3*(KEY_SIZE+KEY_GAP), LEFT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('Shift', LEFT_X + 4*(KEY_SIZE+KEY_GAP), LEFT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('Space', LEFT_X + 5*(KEY_SIZE+KEY_GAP), LEFT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE*2 + KEY_GAP, KEY_SIZE),
-        ],
+LAYOUTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'layouts')
 
-        # RIGHT HALF
-        # Row 1 - Number row right
-        [
-            ('6', RIGHT_X + 0*(KEY_SIZE+KEY_GAP), RIGHT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('7', RIGHT_X + 1*(KEY_SIZE+KEY_GAP), RIGHT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('8', RIGHT_X + 2*(KEY_SIZE+KEY_GAP), RIGHT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('9', RIGHT_X + 3*(KEY_SIZE+KEY_GAP), RIGHT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('0', RIGHT_X + 4*(KEY_SIZE+KEY_GAP), RIGHT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('Back', RIGHT_X + 5*(KEY_SIZE+KEY_GAP), RIGHT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-        # Row 2 - Top letter row right
-        [
-            ('F', RIGHT_X + 0*(KEY_SIZE+KEY_GAP), RIGHT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('G', RIGHT_X + 1*(KEY_SIZE+KEY_GAP), RIGHT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('C', RIGHT_X + 2*(KEY_SIZE+KEY_GAP), RIGHT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('R', RIGHT_X + 3*(KEY_SIZE+KEY_GAP), RIGHT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('L', RIGHT_X + 4*(KEY_SIZE+KEY_GAP), RIGHT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('/', RIGHT_X + 5*(KEY_SIZE+KEY_GAP), RIGHT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-        # Row 3 - Home row right
-        [
-            ('D', RIGHT_X + 0*(KEY_SIZE+KEY_GAP), RIGHT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('H', RIGHT_X + 1*(KEY_SIZE+KEY_GAP), RIGHT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('T', RIGHT_X + 2*(KEY_SIZE+KEY_GAP), RIGHT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('N', RIGHT_X + 3*(KEY_SIZE+KEY_GAP), RIGHT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('S', RIGHT_X + 4*(KEY_SIZE+KEY_GAP), RIGHT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('-', RIGHT_X + 5*(KEY_SIZE+KEY_GAP), RIGHT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-        # Row 4 - Bottom letter row right
-        [
-            ('B', RIGHT_X + 0*(KEY_SIZE+KEY_GAP), RIGHT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('M', RIGHT_X + 1*(KEY_SIZE+KEY_GAP), RIGHT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('W', RIGHT_X + 2*(KEY_SIZE+KEY_GAP), RIGHT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('V', RIGHT_X + 3*(KEY_SIZE+KEY_GAP), RIGHT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('Z', RIGHT_X + 4*(KEY_SIZE+KEY_GAP), RIGHT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('=', RIGHT_X + 5*(KEY_SIZE+KEY_GAP), RIGHT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-        # Row 5 - Thumb cluster right
-        [
-            ('Enter', RIGHT_X - 1*(KEY_SIZE+KEY_GAP), RIGHT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE*2 + KEY_GAP, KEY_SIZE),
-            ('LU', RIGHT_X + 1*(KEY_SIZE+KEY_GAP), RIGHT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('LD', RIGHT_X + 2*(KEY_SIZE+KEY_GAP), RIGHT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('|', RIGHT_X + 3*(KEY_SIZE+KEY_GAP), RIGHT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('BT', RIGHT_X + 4*(KEY_SIZE+KEY_GAP), RIGHT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-    ],
 
-    1: [
-        # LEFT HALF
-        # Row 1 - Function keys left
-        [
-            ('', LEFT_X + 0*(KEY_SIZE+KEY_GAP), LEFT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('F1', LEFT_X + 1*(KEY_SIZE+KEY_GAP), LEFT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('F2', LEFT_X + 2*(KEY_SIZE+KEY_GAP), LEFT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('F3', LEFT_X + 3*(KEY_SIZE+KEY_GAP), LEFT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('F4', LEFT_X + 4*(KEY_SIZE+KEY_GAP), LEFT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('F5', LEFT_X + 5*(KEY_SIZE+KEY_GAP), LEFT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-        # Row 2 - Top row left
-        [
-            ('', LEFT_X + 0*(KEY_SIZE+KEY_GAP), LEFT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('å', LEFT_X + 1*(KEY_SIZE+KEY_GAP), LEFT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('ö', LEFT_X + 2*(KEY_SIZE+KEY_GAP), LEFT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', LEFT_X + 3*(KEY_SIZE+KEY_GAP), LEFT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', LEFT_X + 4*(KEY_SIZE+KEY_GAP), LEFT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', LEFT_X + 5*(KEY_SIZE+KEY_GAP), LEFT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-        # Row 3 - Home row left
-        [
-            ('', LEFT_X + 0*(KEY_SIZE+KEY_GAP), LEFT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('ä', LEFT_X + 1*(KEY_SIZE+KEY_GAP), LEFT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('ö', LEFT_X + 2*(KEY_SIZE+KEY_GAP), LEFT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('ß', LEFT_X + 3*(KEY_SIZE+KEY_GAP), LEFT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('ü', LEFT_X + 4*(KEY_SIZE+KEY_GAP), LEFT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', LEFT_X + 5*(KEY_SIZE+KEY_GAP), LEFT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-        # Row 4 - Bottom row left
-        [
-            ('', LEFT_X + 0*(KEY_SIZE+KEY_GAP), LEFT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', LEFT_X + 1*(KEY_SIZE+KEY_GAP), LEFT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', LEFT_X + 2*(KEY_SIZE+KEY_GAP), LEFT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', LEFT_X + 3*(KEY_SIZE+KEY_GAP), LEFT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', LEFT_X + 4*(KEY_SIZE+KEY_GAP), LEFT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', LEFT_X + 5*(KEY_SIZE+KEY_GAP), LEFT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-        # Row 5 - Thumb cluster left
-        [
-            ('', LEFT_X + 1*(KEY_SIZE+KEY_GAP), LEFT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', LEFT_X + 2*(KEY_SIZE+KEY_GAP), LEFT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', LEFT_X + 3*(KEY_SIZE+KEY_GAP), LEFT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', LEFT_X + 4*(KEY_SIZE+KEY_GAP), LEFT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', LEFT_X + 5*(KEY_SIZE+KEY_GAP), LEFT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE*2 + KEY_GAP, KEY_SIZE),
-        ],
+def _load_key(item, visual_col, key_size, key_gap, base_x, y):
+    """Parse a JSON key item; return ((label,x,y,w,h), next_visual_col)."""
+    if isinstance(item, dict):
+        label = item.get('label', '')
+        wide = item.get('wide', 1)
+        col = item.get('col', visual_col)
+    else:
+        label = str(item)
+        wide = 1
+        col = visual_col
+    x = base_x + col * (key_size + key_gap)
+    w = key_size * wide + key_gap * (wide - 1)
+    return (label, x, y, w, key_size), col + wide
 
-        # RIGHT HALF
-        # Row 1 - Function keys right
-        [
-            ('F6', RIGHT_X + 0*(KEY_SIZE+KEY_GAP), RIGHT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('F7', RIGHT_X + 1*(KEY_SIZE+KEY_GAP), RIGHT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('F8', RIGHT_X + 2*(KEY_SIZE+KEY_GAP), RIGHT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('F9', RIGHT_X + 3*(KEY_SIZE+KEY_GAP), RIGHT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('F10', RIGHT_X + 4*(KEY_SIZE+KEY_GAP), RIGHT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('F11', RIGHT_X + 5*(KEY_SIZE+KEY_GAP), RIGHT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-        # Row 2 - Top row right
-        [
-            ('Ins', RIGHT_X + 0*(KEY_SIZE+KEY_GAP), RIGHT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('Home', RIGHT_X + 1*(KEY_SIZE+KEY_GAP), RIGHT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('PrtSc', RIGHT_X + 2*(KEY_SIZE+KEY_GAP), RIGHT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('(', RIGHT_X + 3*(KEY_SIZE+KEY_GAP), RIGHT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            (')', RIGHT_X + 4*(KEY_SIZE+KEY_GAP), RIGHT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('F12', RIGHT_X + 5*(KEY_SIZE+KEY_GAP), RIGHT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-        # Row 3 - Home row right
-        [
-            ('Del', RIGHT_X + 0*(KEY_SIZE+KEY_GAP), RIGHT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('End', RIGHT_X + 1*(KEY_SIZE+KEY_GAP), RIGHT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('ScrLk', RIGHT_X + 2*(KEY_SIZE+KEY_GAP), RIGHT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('{', RIGHT_X + 3*(KEY_SIZE+KEY_GAP), RIGHT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('}', RIGHT_X + 4*(KEY_SIZE+KEY_GAP), RIGHT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('—', RIGHT_X + 5*(KEY_SIZE+KEY_GAP), RIGHT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-        # Row 4 - Bottom row right
-        [
-            ('Cut', RIGHT_X + 0*(KEY_SIZE+KEY_GAP), RIGHT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('Copy', RIGHT_X + 1*(KEY_SIZE+KEY_GAP), RIGHT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('Paste', RIGHT_X + 2*(KEY_SIZE+KEY_GAP), RIGHT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('[', RIGHT_X + 3*(KEY_SIZE+KEY_GAP), RIGHT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            (']', RIGHT_X + 4*(KEY_SIZE+KEY_GAP), RIGHT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', RIGHT_X + 5*(KEY_SIZE+KEY_GAP), RIGHT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-        # Row 5 - Thumb cluster right
-        [
-            ('', RIGHT_X - 1*(KEY_SIZE+KEY_GAP), RIGHT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE*2 + KEY_GAP, KEY_SIZE),
-            ('LU', RIGHT_X + 1*(KEY_SIZE+KEY_GAP), RIGHT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', RIGHT_X + 2*(KEY_SIZE+KEY_GAP), RIGHT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', RIGHT_X + 3*(KEY_SIZE+KEY_GAP), RIGHT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', RIGHT_X + 4*(KEY_SIZE+KEY_GAP), RIGHT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-    ],
 
-    2: [
-        # LEFT HALF
-        # Row 1 - Top row left
-        [
-            ('Esc', LEFT_X + 0*(KEY_SIZE+KEY_GAP), LEFT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('1', LEFT_X + 1*(KEY_SIZE+KEY_GAP), LEFT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('NmLk', LEFT_X + 2*(KEY_SIZE+KEY_GAP), LEFT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('F3', LEFT_X + 3*(KEY_SIZE+KEY_GAP), LEFT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('4', LEFT_X + 4*(KEY_SIZE+KEY_GAP), LEFT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('5', LEFT_X + 5*(KEY_SIZE+KEY_GAP), LEFT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-        # Row 2 - Second row left
-        [
-            ('`', LEFT_X + 0*(KEY_SIZE+KEY_GAP), LEFT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ("'", LEFT_X + 1*(KEY_SIZE+KEY_GAP), LEFT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('KP7', LEFT_X + 2*(KEY_SIZE+KEY_GAP), LEFT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('KP8', LEFT_X + 3*(KEY_SIZE+KEY_GAP), LEFT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('KP9', LEFT_X + 4*(KEY_SIZE+KEY_GAP), LEFT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('Y', LEFT_X + 5*(KEY_SIZE+KEY_GAP), LEFT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-        # Row 3 - Home row left
-        [
-            ('Tab', LEFT_X + 0*(KEY_SIZE+KEY_GAP), LEFT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('KP0', LEFT_X + 1*(KEY_SIZE+KEY_GAP), LEFT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('KP4', LEFT_X + 2*(KEY_SIZE+KEY_GAP), LEFT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('KP5', LEFT_X + 3*(KEY_SIZE+KEY_GAP), LEFT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('KP6', LEFT_X + 4*(KEY_SIZE+KEY_GAP), LEFT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('I', LEFT_X + 5*(KEY_SIZE+KEY_GAP), LEFT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-        # Row 4 - Bottom row left
-        [
-            ('Ins', LEFT_X + 0*(KEY_SIZE+KEY_GAP), LEFT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', LEFT_X + 1*(KEY_SIZE+KEY_GAP), LEFT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('KP1', LEFT_X + 2*(KEY_SIZE+KEY_GAP), LEFT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('KP2', LEFT_X + 3*(KEY_SIZE+KEY_GAP), LEFT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('KP3', LEFT_X + 4*(KEY_SIZE+KEY_GAP), LEFT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('X', LEFT_X + 5*(KEY_SIZE+KEY_GAP), LEFT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-        # Row 5 - Thumb cluster left
-        [
-            ('', LEFT_X + 1*(KEY_SIZE+KEY_GAP), LEFT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', LEFT_X + 2*(KEY_SIZE+KEY_GAP), LEFT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', LEFT_X + 3*(KEY_SIZE+KEY_GAP), LEFT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', LEFT_X + 4*(KEY_SIZE+KEY_GAP), LEFT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', LEFT_X + 5*(KEY_SIZE+KEY_GAP), LEFT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE*2 + KEY_GAP, KEY_SIZE),
-        ],
+def load_layout(path):
+    """Load a keyboard layout from a JSON config file.
 
-        # RIGHT HALF
-        # Row 1 - Top row right
-        [
-            ('ܼ', RIGHT_X + 0*(KEY_SIZE+KEY_GAP), RIGHT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('п', RIGHT_X + 1*(KEY_SIZE+KEY_GAP), RIGHT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('ф', RIGHT_X + 2*(KEY_SIZE+KEY_GAP), RIGHT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('ц', RIGHT_X + 3*(KEY_SIZE+KEY_GAP), RIGHT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('ч', RIGHT_X + 4*(KEY_SIZE+KEY_GAP), RIGHT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('щ', RIGHT_X + 5*(KEY_SIZE+KEY_GAP), RIGHT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-        # Row 2 - Second row right
-        [
-            ('†', RIGHT_X + 0*(KEY_SIZE+KEY_GAP), RIGHT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('KP7', RIGHT_X + 1*(KEY_SIZE+KEY_GAP), RIGHT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('KP8', RIGHT_X + 2*(KEY_SIZE+KEY_GAP), RIGHT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('KP9', RIGHT_X + 3*(KEY_SIZE+KEY_GAP), RIGHT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('ܪ', RIGHT_X + 4*(KEY_SIZE+KEY_GAP), RIGHT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('ܩ', RIGHT_X + 5*(KEY_SIZE+KEY_GAP), RIGHT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-        # Row 3 - Home row right
-        [
-            ('ъ', RIGHT_X + 0*(KEY_SIZE+KEY_GAP), RIGHT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('KP4', RIGHT_X + 1*(KEY_SIZE+KEY_GAP), RIGHT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('KP5', RIGHT_X + 2*(KEY_SIZE+KEY_GAP), RIGHT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('KP6', RIGHT_X + 3*(KEY_SIZE+KEY_GAP), RIGHT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('KP0', RIGHT_X + 4*(KEY_SIZE+KEY_GAP), RIGHT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('NmLk', RIGHT_X + 5*(KEY_SIZE+KEY_GAP), RIGHT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-        # Row 4 - Bottom row right
-        [
-            ('₽', RIGHT_X + 0*(KEY_SIZE+KEY_GAP), RIGHT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('KP1', RIGHT_X + 1*(KEY_SIZE+KEY_GAP), RIGHT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('KP2', RIGHT_X + 2*(KEY_SIZE+KEY_GAP), RIGHT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('KP3', RIGHT_X + 3*(KEY_SIZE+KEY_GAP), RIGHT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('ж', RIGHT_X + 4*(KEY_SIZE+KEY_GAP), RIGHT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('и', RIGHT_X + 5*(KEY_SIZE+KEY_GAP), RIGHT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-        # Row 5 - Thumb cluster right
-        [
-            ('', RIGHT_X - 1*(KEY_SIZE+KEY_GAP), RIGHT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE*2 + KEY_GAP, KEY_SIZE),
-            ('', RIGHT_X + 1*(KEY_SIZE+KEY_GAP), RIGHT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('LD', RIGHT_X + 2*(KEY_SIZE+KEY_GAP), RIGHT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', RIGHT_X + 3*(KEY_SIZE+KEY_GAP), RIGHT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', RIGHT_X + 4*(KEY_SIZE+KEY_GAP), RIGHT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-    ],
+    Returns (layer_maps_dict, key_positions_dict).
+    """
+    with open(path) as f:
+        data = json.load(f)
 
-    3: [
-        # LEFT HALF
-        # Row 1 - Bluetooth row left
-        [
-            ('BTCLR', LEFT_X + 0*(KEY_SIZE+KEY_GAP), LEFT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('BT0', LEFT_X + 1*(KEY_SIZE+KEY_GAP), LEFT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('BT1', LEFT_X + 2*(KEY_SIZE+KEY_GAP), LEFT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('BT2', LEFT_X + 3*(KEY_SIZE+KEY_GAP), LEFT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('BT3', LEFT_X + 4*(KEY_SIZE+KEY_GAP), LEFT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('BT4', LEFT_X + 5*(KEY_SIZE+KEY_GAP), LEFT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-        # Row 2 - Settings row left
-        [
-            ('EPWR', LEFT_X + 0*(KEY_SIZE+KEY_GAP), LEFT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', LEFT_X + 1*(KEY_SIZE+KEY_GAP), LEFT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', LEFT_X + 2*(KEY_SIZE+KEY_GAP), LEFT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', LEFT_X + 3*(KEY_SIZE+KEY_GAP), LEFT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', LEFT_X + 4*(KEY_SIZE+KEY_GAP), LEFT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('UNLK', LEFT_X + 5*(KEY_SIZE+KEY_GAP), LEFT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-        # Row 3 - Empty row left
-        [
-            ('', LEFT_X + 0*(KEY_SIZE+KEY_GAP), LEFT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', LEFT_X + 1*(KEY_SIZE+KEY_GAP), LEFT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', LEFT_X + 2*(KEY_SIZE+KEY_GAP), LEFT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', LEFT_X + 3*(KEY_SIZE+KEY_GAP), LEFT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', LEFT_X + 4*(KEY_SIZE+KEY_GAP), LEFT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', LEFT_X + 5*(KEY_SIZE+KEY_GAP), LEFT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-        # Row 4 - Bottom row left
-        [
-            ('BTclr', LEFT_X + 0*(KEY_SIZE+KEY_GAP), LEFT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', LEFT_X + 1*(KEY_SIZE+KEY_GAP), LEFT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', LEFT_X + 2*(KEY_SIZE+KEY_GAP), LEFT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', LEFT_X + 3*(KEY_SIZE+KEY_GAP), LEFT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', LEFT_X + 4*(KEY_SIZE+KEY_GAP), LEFT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('CAPS', LEFT_X + 5*(KEY_SIZE+KEY_GAP), LEFT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-        # Row 5 - Thumb cluster left
-        [
-            ('', LEFT_X + 1*(KEY_SIZE+KEY_GAP), LEFT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', LEFT_X + 2*(KEY_SIZE+KEY_GAP), LEFT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', LEFT_X + 3*(KEY_SIZE+KEY_GAP), LEFT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', LEFT_X + 4*(KEY_SIZE+KEY_GAP), LEFT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', LEFT_X + 5*(KEY_SIZE+KEY_GAP), LEFT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE*2 + KEY_GAP, KEY_SIZE),
-        ],
+    # Handle layout inheritance
+    if 'extends' in data:
+        base_path = os.path.join(os.path.dirname(os.path.abspath(path)), data['extends'])
+        with open(base_path) as f:
+            base = json.load(f)
+        base.update({k: v for k, v in data.items() if k != 'extends'})
+        data = base
 
-        # RIGHT HALF
-        # Row 1 - Empty row right
-        [
-            ('', RIGHT_X + 0*(KEY_SIZE+KEY_GAP), RIGHT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', RIGHT_X + 1*(KEY_SIZE+KEY_GAP), RIGHT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', RIGHT_X + 2*(KEY_SIZE+KEY_GAP), RIGHT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', RIGHT_X + 3*(KEY_SIZE+KEY_GAP), RIGHT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', RIGHT_X + 4*(KEY_SIZE+KEY_GAP), RIGHT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', RIGHT_X + 5*(KEY_SIZE+KEY_GAP), RIGHT_Y + 0*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-        # Row 2 - Empty row right
-        [
-            ('', RIGHT_X + 0*(KEY_SIZE+KEY_GAP), RIGHT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', RIGHT_X + 1*(KEY_SIZE+KEY_GAP), RIGHT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', RIGHT_X + 2*(KEY_SIZE+KEY_GAP), RIGHT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', RIGHT_X + 3*(KEY_SIZE+KEY_GAP), RIGHT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', RIGHT_X + 4*(KEY_SIZE+KEY_GAP), RIGHT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', RIGHT_X + 5*(KEY_SIZE+KEY_GAP), RIGHT_Y + 1*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-        # Row 3 - Empty row right
-        [
-            ('', RIGHT_X + 0*(KEY_SIZE+KEY_GAP), RIGHT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', RIGHT_X + 1*(KEY_SIZE+KEY_GAP), RIGHT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', RIGHT_X + 2*(KEY_SIZE+KEY_GAP), RIGHT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', RIGHT_X + 3*(KEY_SIZE+KEY_GAP), RIGHT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', RIGHT_X + 4*(KEY_SIZE+KEY_GAP), RIGHT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', RIGHT_X + 5*(KEY_SIZE+KEY_GAP), RIGHT_Y + 2*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-        # Row 4 - Empty row right
-        [
-            ('', RIGHT_X + 0*(KEY_SIZE+KEY_GAP), RIGHT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', RIGHT_X + 1*(KEY_SIZE+KEY_GAP), RIGHT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', RIGHT_X + 2*(KEY_SIZE+KEY_GAP), RIGHT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', RIGHT_X + 3*(KEY_SIZE+KEY_GAP), RIGHT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', RIGHT_X + 4*(KEY_SIZE+KEY_GAP), RIGHT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', RIGHT_X + 5*(KEY_SIZE+KEY_GAP), RIGHT_Y + 3*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-        # Row 5 - Thumb cluster right
-        [
-            ('', RIGHT_X - 1*(KEY_SIZE+KEY_GAP), RIGHT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE*2 + KEY_GAP, KEY_SIZE),
-            ('', RIGHT_X + 1*(KEY_SIZE+KEY_GAP), RIGHT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', RIGHT_X + 2*(KEY_SIZE+KEY_GAP), RIGHT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('', RIGHT_X + 3*(KEY_SIZE+KEY_GAP), RIGHT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-            ('BT', RIGHT_X + 4*(KEY_SIZE+KEY_GAP), RIGHT_Y + 4*(KEY_SIZE+KEY_GAP), KEY_SIZE, KEY_SIZE),
-        ],
-    ],
-}
-# Map physical keys to their keyboard positions (row, col)
-# This allows us to find which key label to highlight on any layer
-physical_key_to_position = {
-    # Left half
-    'KEY_ESC': (0, 0), 'KEY_1': (0, 1), 'KEY_2': (0, 2), 'KEY_3': (0, 3), 'KEY_4': (0, 4), 'KEY_5': (0, 5),
-    'KEY_GRAVE': (1, 0), 'KEY_APOSTROPHE': (1, 1), 'KEY_COMMA': (1, 2), 'KEY_DOT': (1, 3), 'KEY_P': (1, 4), 'KEY_Y': (1, 5),
-    'KEY_TAB': (2, 0), 'KEY_A': (2, 1), 'KEY_O': (2, 2), 'KEY_E': (2, 3), 'KEY_U': (2, 4), 'KEY_I': (2, 5),
-    'KEY_CAPSLOCK': (3, 0), 'KEY_SEMICOLON': (3, 1), 'KEY_Q': (3, 2), 'KEY_J': (3, 3), 'KEY_K': (3, 4), 'KEY_X': (3, 5),
-    'KEY_LEFTMETA': (4, 0), 'KEY_LEFTALT': (4, 1), 'KEY_LEFTCTRL': (4, 2), 'KEY_LEFTSHIFT': (4, 3), 'KEY_SPACE': (4, 4),
+    kb_type = data.get('type', 'sofle')
+    key_positions = {k: tuple(v) for k, v in data.get('key_positions', {}).items()}
 
-    # Right half
-    'KEY_6': (5, 0), 'KEY_7': (5, 1), 'KEY_8': (5, 2), 'KEY_9': (5, 3), 'KEY_0': (5, 4), 'KEY_BACKSPACE': (5, 5),
-    'KEY_F': (6, 0), 'KEY_G': (6, 1), 'KEY_C': (6, 2), 'KEY_R': (6, 3), 'KEY_L': (6, 4), 'KEY_SLASH': (6, 5),
-    'KEY_D': (7, 0), 'KEY_H': (7, 1), 'KEY_T': (7, 2), 'KEY_N': (7, 3), 'KEY_S': (7, 4), 'KEY_MINUS': (7, 5),
-    'KEY_B': (8, 0), 'KEY_M': (8, 1), 'KEY_W': (8, 2), 'KEY_V': (8, 3), 'KEY_Z': (8, 4), 'KEY_EQUAL': (8, 5),
-    'KEY_ENTER': (9, 0), 'KEY_F24': (9, 1), 'KEY_F23': (9, 2), 'KEY_BACKSLASH': (9, 3), 'KEY_F22': (9, 4),
-}
+    layer_maps = {}
+    for layer_str, layer_data in data['layers'].items():
+        layer = int(layer_str)
+        rows = []
+
+        if kb_type in ('sofle', 'sofle2plus'):
+            for row_idx, row_labels in enumerate(layer_data['left']):
+                row = []
+                visual_col = 0
+                y = LEFT_Y + row_idx * (KEY_SIZE + KEY_GAP)
+                for item in row_labels:
+                    entry, visual_col = _load_key(item, visual_col, KEY_SIZE, KEY_GAP, LEFT_X, y)
+                    row.append(entry)
+                rows.append(row)
+            for row_idx, row_labels in enumerate(layer_data['right']):
+                row = []
+                visual_col = 0
+                y = RIGHT_Y + row_idx * (KEY_SIZE + KEY_GAP)
+                for item in row_labels:
+                    entry, visual_col = _load_key(item, visual_col, KEY_SIZE, KEY_GAP, RIGHT_X, y)
+                    row.append(entry)
+                rows.append(row)
+
+        elif kb_type == 'standard':
+            ks = data.get('key_size', 44)
+            kg = data.get('key_gap', 3)
+            sx = data.get('start_x', LEFT_X)
+            sy = data.get('start_y', MENU_HEIGHT + 25)
+            for row_idx, row_labels in enumerate(layer_data):
+                row = []
+                visual_col = 0
+                y = sy + row_idx * (ks + kg)
+                for item in row_labels:
+                    entry, visual_col = _load_key(item, visual_col, ks, kg, sx, y)
+                    row.append(entry)
+                rows.append(row)
+
+        layer_maps[layer] = rows
+
+    return layer_maps, key_positions
+
+
+sofle_layer_maps, sofle_key_positions = load_layout(os.path.join(LAYOUTS_DIR, 'sofle.json'))
+sofle2plus_layer_maps, sofle2plus_key_positions = load_layout(os.path.join(LAYOUTS_DIR, 'sofle2plus.json'))
+standard_layer_maps, standard_key_positions = load_layout(os.path.join(LAYOUTS_DIR, 'standard.json'))
+
+# Active layout (switched based on connected device)
+active_layer_maps = sofle_layer_maps
+active_key_positions = sofle_key_positions
+
 # Broadcast server keycode to display name mapping
 broadcast_key_map = {
     'KEY_F22': 'F22',
@@ -496,6 +203,8 @@ broadcast_key_map = {
     'KEY_MINUS': '-',
     'KEY_EQUAL': '=',
     'KEY_BACKSLASH': '|',
+    'KEY_LEFTBRACE': '[',
+    'KEY_RIGHTBRACE': ']',
     # Numbers
     'KEY_1': '1', 'KEY_2': '2', 'KEY_3': '3', 'KEY_4': '4', 'KEY_5': '5',
     'KEY_6': '6', 'KEY_7': '7', 'KEY_8': '8', 'KEY_9': '9', 'KEY_0': '0',
@@ -632,8 +341,15 @@ class TypingStats:
 # Global stats tracker
 stats = TypingStats()
 
+# Load socket path from config
+_config = configparser.ConfigParser()
+_config.read(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'wpm_config.ini'))
+socket_path = '/run/user/1000/keyboard-broadcast.sock'
+if _config.has_option('server', 'socket_path'):
+    socket_path = _config.get('server', 'socket_path')
+
 # Keyboard broadcast client
-client = KeyboardClient()
+client = KeyboardClient(socket_path=socket_path)
 
 def handle_key_event(event):
     """Handle keyboard events from broadcast server"""
@@ -651,32 +367,33 @@ def handle_key_event(event):
         print(f"Display key: {display_key}")
         print(f"Current layer: {current_layer}")
 
-        # Handle layer switching FIRST
-        if key == 'KEY_F24':
-            current_layer = 1
-            pressed_keys.add('LU')
-            print(f"Switched to layer 1")
-        elif key == 'KEY_F23':
-            current_layer = 2
-            pressed_keys.add('LD')
-            print(f"Switched to layer 2")
-        elif key == 'KEY_F22':
-            current_layer = 3
-            pressed_keys.add('BT')
-            print(f"Switched to layer 3")
+        # Handle layer switching FIRST (sofle keyboards only)
+        if keyboard_type in ('sofle', 'sofle2plus'):
+            if key == 'KEY_F24':
+                current_layer = 1
+                pressed_keys.add('LU')
+                print(f"Switched to layer 1")
+            elif key == 'KEY_F23':
+                current_layer = 2
+                pressed_keys.add('LD')
+                print(f"Switched to layer 2")
+            elif key == 'KEY_F22':
+                current_layer = 3
+                pressed_keys.add('BT')
+                print(f"Switched to layer 3")
 
         # Now handle the key press visualization
         if display_key:
             # Find the position of this physical key
-            position = physical_key_to_position.get(key)
+            position = active_key_positions.get(key)
             print(f"Position lookup: {position}")
 
             if position:
                 row_idx, col_idx = position
                 print(f"Row: {row_idx}, Col: {col_idx}")
                 # Look up what label this position has on the current layer
-                if row_idx < len(layer_maps[current_layer]):
-                    row = layer_maps[current_layer][row_idx]
+                if row_idx < len(active_layer_maps[current_layer]):
+                    row = active_layer_maps[current_layer][row_idx]
                     if col_idx < len(row):
                         key_label = row[col_idx][0]  # Get the label from (label, x, y, w, h)
                         print(f"Key label on layer {current_layer}: '{key_label}'")
@@ -714,30 +431,31 @@ def handle_key_event(event):
         print(f"Physical key: {key}")
         print(f"Current layer before release: {current_layer}")
 
-        # Handle layer key releases - return to base layer
-        if key == 'KEY_F24':
-            current_layer = 0
-            pressed_keys.discard('LU')
-            print(f"Released layer key, back to layer 0")
-        elif key == 'KEY_F23':
-            current_layer = 0
-            pressed_keys.discard('LD')
-            print(f"Released layer key, back to layer 0")
-        elif key == 'KEY_F22':
-            current_layer = 0
-            pressed_keys.discard('BT')
-            print(f"Released layer key, back to layer 0")
+        # Handle layer key releases - return to base layer (sofle keyboards only)
+        if keyboard_type in ('sofle', 'sofle2plus'):
+            if key == 'KEY_F24':
+                current_layer = 0
+                pressed_keys.discard('LU')
+                print(f"Released layer key, back to layer 0")
+            elif key == 'KEY_F23':
+                current_layer = 0
+                pressed_keys.discard('LD')
+                print(f"Released layer key, back to layer 0")
+            elif key == 'KEY_F22':
+                current_layer = 0
+                pressed_keys.discard('BT')
+                print(f"Released layer key, back to layer 0")
 
         # Remove ALL possible labels for this key position
         if display_key:
             pressed_keys.discard(display_key)
 
             # Also remove the layer-specific label
-            position = physical_key_to_position.get(key)
+            position = active_key_positions.get(key)
             if position:
                 row_idx, col_idx = position
                 # Remove labels from all layers (since we don't know which layer it was pressed on)
-                for layer in layer_maps.values():
+                for layer in active_layer_maps.values():
                     if row_idx < len(layer):
                         row = layer[row_idx]
                         if col_idx < len(row):
@@ -761,10 +479,66 @@ def on_disconnect():
     print("Disconnected from keyboard broadcast server")
     pressed_keys.clear()
 
+def handle_mouse_event(event):
+    """Handle mouse/trackpad events from broadcast server."""
+    global _tp_abs_x, _tp_abs_y, _tp_active, _tp_last_event
+    global _tp_init, _tp_x_min, _tp_x_max, _tp_y_min, _tp_y_max
+    x = event.get('x')
+    y = event.get('y')
+    if x is None or y is None:
+        return
+    x, y = float(x), float(y)
+    _tp_abs_x, _tp_abs_y = x, y
+    _tp_active = True
+    _tp_last_event = time.time()
+    pad = 10.0
+    if not _tp_init:
+        _tp_x_min = x - 100.0
+        _tp_x_max = x + 100.0
+        _tp_y_min = y - 75.0
+        _tp_y_max = y + 75.0
+        _tp_init = True
+    else:
+        if x < _tp_x_min:
+            _tp_x_min = x - pad
+        if x > _tp_x_max:
+            _tp_x_max = x + pad
+        if y < _tp_y_min:
+            _tp_y_min = y - pad
+        if y > _tp_y_max:
+            _tp_y_max = y + pad
+
+
+def on_device_info(info):
+    """Switch layout based on connected device name"""
+    global keyboard_type, connected_device_name, active_layer_maps, active_key_positions, current_layer
+    name = info.get('device_name', '')
+    connected_device_name = name
+    name_lower = name.lower()
+
+    if 'sofleplus2' in name_lower or 'sofle2plus' in name_lower or 'sof leplus2' in name_lower:
+        keyboard_type = 'sofle2plus'
+        active_layer_maps = sofle2plus_layer_maps
+        active_key_positions = sofle2plus_key_positions
+    elif 'sofle' in name_lower:
+        keyboard_type = 'sofle'
+        active_layer_maps = sofle_layer_maps
+        active_key_positions = sofle_key_positions
+    else:
+        keyboard_type = 'standard'
+        active_layer_maps = standard_layer_maps
+        active_key_positions = standard_key_positions
+
+    current_layer = 0
+    pressed_keys.clear()
+    print(f"[DEVICE] Switched to '{keyboard_type}' layout for: {name}")
+
 # Setup client event handlers
 client.on_key_event = handle_key_event
 client.on_connect = on_connect
 client.on_disconnect = on_disconnect
+client.on_device_info = on_device_info
+client.on_mouse_event = handle_mouse_event
 
 # Connect to broadcast server
 def connect_to_server():
@@ -843,6 +617,9 @@ while running:
                         # Start new connection attempt
                         connection_thread = Thread(target=connect_to_server, daemon=True)
                         connection_thread.start()
+                # Calibrate trackpad: reset range so next slide re-learns extents
+                if _tp_cal_btn is not None and _tp_cal_btn.collidepoint(event.pos):
+                    _tp_init = False
 
     # Update WPM timeline
     stats.update_timeline()
@@ -865,7 +642,8 @@ while running:
     pygame.draw.circle(screen, status_color, (dot_x, dot_y), 6)
 
     # Status text
-    status_text = menu_font.render(f"Server: {connection_status}", True, TEXT_COLOR)
+    device_label = f" [{connected_device_name}]" if connected_device_name else ""
+    status_text = menu_font.render(f"Server: {connection_status}{device_label}", True, TEXT_COLOR)
     screen.blit(status_text, (status_rect.x + 30, status_rect.y + 5))
 
     # Draw reconnect button
@@ -876,7 +654,7 @@ while running:
     screen.blit(reconnect_text, (reconnect_button_rect.x + 10, reconnect_button_rect.y + 5))
 
     # Draw keyboard
-    for row in layer_maps[current_layer]:
+    for row in active_layer_maps[current_layer]:
         for key_info in row:
             key_name, x, y, w, h = key_info
 
@@ -906,7 +684,51 @@ while running:
         draw_wpm_graph(screen, graph_x, graph_y, graph_width, graph_height,
                       current_stats['wpm_timeline'], current_stats['total_words'])
 
-    # Draw rotary encoder knobs in the middle of row 3
+    # Draw Sofle2Plus trackpad canvas (live finger tracking) — drawn before knobs
+    # so knobs render on top where they overlap
+    if keyboard_type == 'sofle2plus':
+        # Position: 94px wide, flush left of right half, bottom 4px above Enter key top
+        _tp_w = 94
+        _tp_h = 97
+        _tp_x = RIGHT_X - _tp_w - 2
+        _tp_y = RIGHT_Y + 4 * (KEY_SIZE + KEY_GAP) - _tp_h - 4
+
+        # Check finger lift timeout
+        if _tp_active and time.time() - _tp_last_event > _FINGER_TIMEOUT:
+            _tp_active = False
+
+        # Canvas background
+        pygame.draw.rect(screen, (20, 40, 60), (_tp_x - 4, _tp_y - 4, _tp_w + 8, _tp_h + 8), border_radius=6)
+        pygame.draw.rect(screen, (40, 80, 120), (_tp_x - 4, _tp_y - 4, _tp_w + 8, _tp_h + 8), 2, border_radius=6)
+
+        # Draw finger circle if active
+        if _tp_active and _tp_init:
+            xr = _tp_x_max - _tp_x_min
+            yr = _tp_y_max - _tp_y_min
+            nx = (_tp_abs_x - _tp_x_min) / xr if xr > 0 else 0.5
+            ny = (_tp_abs_y - _tp_y_min) / yr if yr > 0 else 0.5
+            nx = max(0.0, min(1.0, nx))
+            ny = max(0.0, min(1.0, ny))
+            cx = _tp_x + int(nx * _tp_w)
+            cy = _tp_y + int(ny * _tp_h)
+            cx = max(_tp_x + 9, min(_tp_x + _tp_w - 9, cx))
+            cy = max(_tp_y + 9, min(_tp_y + _tp_h - 9, cy))
+            pygame.draw.circle(screen, (30, 80, 140), (cx, cy), 12)
+            pygame.draw.circle(screen, (80, 180, 255), (cx, cy), 8)
+
+        # Label + calibrate button below canvas
+        tp_lbl = font.render("Pad", True, (80, 140, 200))
+        screen.blit(tp_lbl, (_tp_x, _tp_y + _tp_h + 4))
+        cal_btn = pygame.Rect(_tp_x + _tp_w - 22, _tp_y + _tp_h + 2, 22, 14)
+        cal_hover = cal_btn.collidepoint(mouse_pos)
+        cal_color = (80, 160, 220) if cal_hover else (40, 80, 120)
+        pygame.draw.rect(screen, cal_color, cal_btn, border_radius=3)
+        cal_lbl = small_font.render("Cal", True, TEXT_COLOR)
+        screen.blit(cal_lbl, (cal_btn.x + (cal_btn.width - cal_lbl.get_width()) // 2,
+                               cal_btn.y + (cal_btn.height - cal_lbl.get_height()) // 2))
+        _tp_cal_btn = cal_btn
+
+    # Draw rotary encoder knobs in the middle of row 3 (drawn after trackpad so they appear on top)
     knob_radius = 25
     knob_y = LEFT_Y + 2*(KEY_SIZE+KEY_GAP) + KEY_SIZE // 2
 
@@ -926,14 +748,14 @@ while running:
     pygame.draw.line(screen, PRESSED_COLOR, (left_knob_x, knob_y), (marker_x, marker_y), 3)
     pygame.draw.circle(screen, PRESSED_COLOR, (marker_x, marker_y), 4)
 
-    # Draw right knob
-    pygame.draw.circle(screen, KEY_COLOR, (right_knob_x, knob_y), knob_radius)
-    pygame.draw.circle(screen, (80, 80, 90), (right_knob_x, knob_y), knob_radius, 2)
-    # Draw marker line on right knob
-    marker_x = right_knob_x + int(marker_length * math.cos(math.radians(right_knob_angle)))
-    marker_y = knob_y + int(marker_length * math.sin(math.radians(right_knob_angle)))
-    pygame.draw.line(screen, PRESSED_COLOR, (right_knob_x, knob_y), (marker_x, marker_y), 3)
-    pygame.draw.circle(screen, PRESSED_COLOR, (marker_x, marker_y), 4)
+    # Draw right knob (sofle only — sofle2plus has a trackpad there instead)
+    if keyboard_type != 'sofle2plus':
+        pygame.draw.circle(screen, KEY_COLOR, (right_knob_x, knob_y), knob_radius)
+        pygame.draw.circle(screen, (80, 80, 90), (right_knob_x, knob_y), knob_radius, 2)
+        marker_x = right_knob_x + int(marker_length * math.cos(math.radians(right_knob_angle)))
+        marker_y = knob_y + int(marker_length * math.sin(math.radians(right_knob_angle)))
+        pygame.draw.line(screen, PRESSED_COLOR, (right_knob_x, knob_y), (marker_x, marker_y), 3)
+        pygame.draw.circle(screen, PRESSED_COLOR, (marker_x, marker_y), 4)
 
     # Update display
     pygame.display.flip()
